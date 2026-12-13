@@ -618,11 +618,11 @@ service cloud.firestore {
     function isValidCliente(data, telefono) {
       return data.keys().hasOnly([
                'telefono', 'nombre', 'metodo', 'pin', 'pinSet',
-               'failedAttempts', 'resetRequested', 'resetRequestedAt', 'creadoEn', 'actualizadoEn'
+               'failedAttempts', 'resetRequested', 'resetRequestedAt', 'pedidoIds', 'creadoEn', 'actualizadoEn'
              ]) &&
              data.keys().hasAll([
                'telefono', 'nombre', 'metodo', 'pin', 'pinSet',
-               'failedAttempts', 'resetRequested', 'resetRequestedAt', 'creadoEn', 'actualizadoEn'
+               'failedAttempts', 'resetRequested', 'resetRequestedAt', 'pedidoIds', 'creadoEn', 'actualizadoEn'
              ]) &&
              data.telefono is string && data.telefono.matches('^9[0-9]{8}$') && data.telefono == telefono &&
              validStr(data.nombre, 3, 80) &&
@@ -632,6 +632,7 @@ service cloud.firestore {
              data.failedAttempts is int && data.failedAttempts >= 0 && data.failedAttempts <= 50 &&
              data.resetRequested is bool &&
              isValidClienteOptTimeOrNum(data.resetRequestedAt) &&
+             data.pedidoIds is list &&
              (data.creadoEn is timestamp || (data.creadoEn is number && data.creadoEn >= 0)) &&
              (data.actualizadoEn is timestamp || (data.actualizadoEn is number && data.actualizadoEn >= 0));
     }
@@ -653,7 +654,8 @@ service cloud.firestore {
                            request.resource.data.pin.matches('^[0-9]{4}$') &&
                            request.resource.data.failedAttempts == 0 &&
                            request.resource.data.resetRequested == false &&
-                           request.resource.data.resetRequestedAt == null
+                           request.resource.data.resetRequestedAt == null &&
+                           request.resource.data.pedidoIds == []
                          ) ||
                          (
                            request.resource.data.metodo == 'google' &&
@@ -662,7 +664,8 @@ service cloud.firestore {
                            request.resource.data.pin == '' &&
                            request.resource.data.failedAttempts == 0 &&
                            request.resource.data.resetRequested == false &&
-                           request.resource.data.resetRequestedAt == null
+                           request.resource.data.resetRequestedAt == null &&
+                           request.resource.data.pedidoIds == []
                          )
                        );
       allow update: if isValidCliente(request.resource.data, telefono) &&
@@ -686,6 +689,20 @@ service cloud.firestore {
                            )
                          )
                        );
+      allow delete: if isAdmin();
+    }
+
+    // Vincula una cuenta de Google (uid de Firebase Auth) a un teléfono de
+    // clientes/, para reconocer al cliente en cualquier dispositivo sin pedirle
+    // el teléfono de nuevo. Solo el propio dueño del uid puede leer/crear el suyo.
+    match /uid_telefono/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if request.auth != null && request.auth.uid == uid &&
+                       request.resource.data.keys().hasOnly(['telefono']) &&
+                       request.resource.data.telefono is string &&
+                       request.resource.data.telefono.matches('^9[0-9]{8}$');
+      allow update: if false;
       allow delete: if isAdmin();
     }
 
