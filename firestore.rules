@@ -458,6 +458,285 @@ service cloud.firestore {
     }
 
     // ===============================================================
+    // Domain Validators — Inventario (taller-gb/ — sitio nuevo, MVP)
+    // ===============================================================
+
+    // Imagen del producto: URL https, ruta relativa assets/..., o data:image/ (<=750KB)
+    function isValidInventarioImg(img) {
+      return img is string && img.size() <= 750000 &&
+             (
+               img.size() == 0 ||
+               (img.size() <= 512 && !img.matches('.*\\.\\..*') &&
+                (img.matches('^assets/[a-zA-Z0-9._/-]+$') || img.matches('^https://.*'))) ||
+               (img.size() > 22 && img[0:11] == 'data:image/')
+             );
+    }
+
+    function isValidInventarioItem(data) {
+      return data.keys().hasOnly([
+               'nombre', 'categoria', 'precio', 'stock', 'motos',
+               'foto', 'descripcion', 'sku', 'activo', 'creadoEn', 'actualizadoEn', 'dispositivo'
+             ]) &&
+             data.keys().hasAll(['nombre', 'categoria', 'precio', 'stock']) &&
+             validStr(data.nombre, 1, 160) &&
+             validStr(data.categoria, 1, 40) &&
+             data.precio is number && data.precio >= 0 && data.precio <= 100000 &&
+             data.stock is number && data.stock >= 0 && data.stock <= 100000 &&
+             (!('motos' in data) || (data.motos is list && data.motos.size() <= 15)) &&
+             (!('foto' in data) || isValidInventarioImg(data.foto)) &&
+             optStr(data, 'descripcion', 1000) &&
+             optStr(data, 'sku', 40) &&
+             (!('activo' in data) || data.activo is bool) &&
+             optTimeOrNum(data, 'creadoEn') &&
+             optTimeOrNum(data, 'actualizadoEn') &&
+             optStr(data, 'dispositivo', 60);
+    }
+
+    // ===============================================================
+    // taller-gb/ — Catálogo público + panel del taller (sitio nuevo)
+    // ===============================================================
+    match /inventario/{productoId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidInventarioItem(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Un solo renglón por línea del carrito (se valida el primero y el último,
+    // igual que isValidSaleItemsList, para mantener el costo O(1)).
+    function isValidPedidoItem(item) {
+      return item is map &&
+             item.keys().hasOnly(['productoId', 'nombre', 'precio', 'cantidad']) &&
+             item.size() == 4 &&
+             validStr(item.productoId, 1, 64) &&
+             validStr(item.nombre, 1, 160) &&
+             item.precio is number && item.precio >= 0 && item.precio <= 100000 &&
+             item.cantidad is int && item.cantidad >= 1 && item.cantidad <= 50;
+    }
+
+    function isValidPedidoItemsList(items) {
+      return items is list && items.size() >= 1 && items.size() <= 30 &&
+             isValidPedidoItem(items[0]) &&
+             (items.size() == 1 || isValidPedidoItem(items[items.size() - 1]));
+    }
+
+    // Cualquier visitante puede crear un pedido 'Pendiente' (checkout sin login);
+    // solo Admin puede leerlos, cambiarles el estado o borrarlos (hay teléfono: PII).
+    function isValidPedidoCreate(data) {
+      return data.keys().hasOnly([
+               'items', 'total', 'cliente', 'telefono', 'metodoPago', 'estado', 'creadoEn'
+             ]) &&
+             data.keys().hasAll(['items', 'total', 'cliente', 'telefono', 'estado']) &&
+             isValidPedidoItemsList(data.items) &&
+             data.total is number && data.total > 0 && data.total <= 100000 &&
+             validStr(data.cliente, 1, 80) &&
+             validStr(data.telefono, 6, 15) &&
+             data.telefono.matches('^[0-9+ -]+$') &&
+             optStr(data, 'metodoPago', 40) &&
+             data.estado == 'Pendiente' &&
+             optTimeOrNum(data, 'creadoEn');
+    }
+
+    // Solo Admin cambia el estado (y nada más: evita alterar items/total ya creados)
+    function isValidPedidoStatusUpdate(prev, next) {
+      return next.diff(prev).affectedKeys().hasOnly(['estado', 'dispositivo']) &&
+             next.estado in ['Pendiente', 'Pagado', 'Entregado', 'Cancelado'] &&
+             optStr(next, 'dispositivo', 60);
+    }
+
+    match /pedidos/{pedidoId} {
+      allow read: if isAdmin();
+      allow create: if isValidPedidoCreate(request.resource.data);
+      allow update: if isAdmin() && isValidPedidoStatusUpdate(resource.data, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Espejo público del pedido (mismo id), sin permitir listar: el cliente solo puede
+    // leer el suyo si conoce el id (lo guarda en su navegador al crear el pedido).
+    // Pensado para la pestaña "Mis pedidos" (estado + boleta), no para buscar por teléfono.
+    function isValidPedidoEstadoItem(item) {
+      return item is map &&
+             item.keys().hasOnly(['nombre', 'cantidad', 'precio']) &&
+             item.size() == 3 &&
+             validStr(item.nombre, 1, 160) &&
+             item.cantidad is int && item.cantidad >= 1 && item.cantidad <= 50 &&
+             item.precio is number && item.precio >= 0 && item.precio <= 100000;
+    }
+
+    function isValidPedidoEstadoItemsList(items) {
+      return items is list && items.size() >= 1 && items.size() <= 30 &&
+             isValidPedidoEstadoItem(items[0]) &&
+             (items.size() == 1 || isValidPedidoEstadoItem(items[items.size() - 1]));
+    }
+
+    function isValidPedidoEstadoVerificadoEn(val) {
+      return val == null || val is timestamp ||
+             (val is number && val >= 0 && val <= 9999999999999);
+    }
+
+    function isValidPedidoEstadoDoc(data) {
+      return data.keys().hasOnly(['cliente', 'telefono', 'items', 'total', 'estado', 'receiptCode', 'verificadoEn']) &&
+             data.keys().hasAll(['cliente', 'telefono', 'items', 'total', 'estado', 'receiptCode', 'verificadoEn']) &&
+             validStr(data.cliente, 1, 80) &&
+             validStr(data.telefono, 6, 15) &&
+             isValidPedidoEstadoItemsList(data.items) &&
+             data.total is number && data.total > 0 && data.total <= 100000 &&
+             data.estado in ['Pendiente', 'Pagado', 'Entregado', 'Cancelado'] &&
+             data.receiptCode is string && data.receiptCode.size() <= 40 &&
+             isValidPedidoEstadoVerificadoEn(data.verificadoEn);
+    }
+
+    function isValidPedidoEstadoStatusUpdate(prev, next) {
+      return next.diff(prev).affectedKeys().hasOnly(['estado', 'receiptCode', 'verificadoEn']) &&
+             next.estado in ['Pendiente', 'Pagado', 'Entregado', 'Cancelado'] &&
+             next.receiptCode is string && next.receiptCode.size() <= 40 &&
+             isValidPedidoEstadoVerificadoEn(next.verificadoEn);
+    }
+
+    match /pedido_estado/{pedidoId} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if isValidPedidoEstadoDoc(request.resource.data) &&
+                       (
+                         (
+                           request.resource.data.estado == 'Pendiente' &&
+                           request.resource.data.verificadoEn == null &&
+                           request.resource.data.receiptCode == ''
+                         ) ||
+                         isAdmin()
+                       );
+      allow update: if isAdmin() && isValidPedidoEstadoStatusUpdate(resource.data, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Cuentas de clientes (taller-gb/): nombre + WhatsApp (doc id) + PIN de 4
+    // dígitos, o Google (sin PIN). Mismo patrón que customers/{phoneId} arriba:
+    // get público por teléfono conocido (login), NUNCA list público.
+    function isValidClienteOptTimeOrNum(val) {
+      return val == null || val is timestamp || (val is number && val >= 0 && val <= 9999999999999);
+    }
+
+    function isValidCliente(data, telefono) {
+      return data.keys().hasOnly([
+               'telefono', 'nombre', 'metodo', 'pin', 'pinSet',
+               'failedAttempts', 'resetRequested', 'resetRequestedAt', 'creadoEn', 'actualizadoEn'
+             ]) &&
+             data.keys().hasAll([
+               'telefono', 'nombre', 'metodo', 'pin', 'pinSet',
+               'failedAttempts', 'resetRequested', 'resetRequestedAt', 'creadoEn', 'actualizadoEn'
+             ]) &&
+             data.telefono is string && data.telefono.matches('^9[0-9]{8}$') && data.telefono == telefono &&
+             validStr(data.nombre, 3, 80) &&
+             data.metodo in ['pin', 'google'] &&
+             data.pin is string && data.pin.matches('^([0-9]{4})?$') &&
+             data.pinSet is bool &&
+             data.failedAttempts is int && data.failedAttempts >= 0 && data.failedAttempts <= 50 &&
+             data.resetRequested is bool &&
+             isValidClienteOptTimeOrNum(data.resetRequestedAt) &&
+             (data.creadoEn is timestamp || (data.creadoEn is number && data.creadoEn >= 0)) &&
+             (data.actualizadoEn is timestamp || (data.actualizadoEn is number && data.actualizadoEn >= 0));
+    }
+
+    function isClienteImmutableUnchanged(prev, next) {
+      return next.telefono == prev.telefono && next.nombre == prev.nombre &&
+             next.metodo == prev.metodo && next.creadoEn == prev.creadoEn;
+    }
+
+    match /clientes/{telefono} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if isValidCliente(request.resource.data, telefono) &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.resource.data.metodo == 'pin' &&
+                           request.resource.data.pinSet == true &&
+                           request.resource.data.pin.matches('^[0-9]{4}$') &&
+                           request.resource.data.failedAttempts == 0 &&
+                           request.resource.data.resetRequested == false &&
+                           request.resource.data.resetRequestedAt == null
+                         ) ||
+                         (
+                           request.resource.data.metodo == 'google' &&
+                           request.auth != null &&
+                           request.resource.data.pinSet == true &&
+                           request.resource.data.pin == '' &&
+                           request.resource.data.failedAttempts == 0 &&
+                           request.resource.data.resetRequested == false &&
+                           request.resource.data.resetRequestedAt == null
+                         )
+                       );
+      allow update: if isValidCliente(request.resource.data, telefono) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isClienteImmutableUnchanged(resource.data, request.resource.data) &&
+                           (
+                             (
+                               resource.data.pinSet == false &&
+                               request.resource.data.pinSet == true &&
+                               request.resource.data.pin.matches('^[0-9]{4}$') &&
+                               request.resource.data.failedAttempts == 0 &&
+                               request.resource.data.resetRequested == false &&
+                               request.resource.data.resetRequestedAt == null
+                             ) ||
+                             (
+                               request.resource.data.pin == resource.data.pin &&
+                               request.resource.data.pinSet == resource.data.pinSet
+                             )
+                           )
+                         )
+                       );
+      allow delete: if isAdmin();
+    }
+
+    // Config pública de cobro (trama EMVCo del QR Yape/Plin + datos Lemon Cash).
+    // Un solo documento ('pago'); cualquiera lo lee, solo Admin lo edita.
+    function isValidConfigPago(data) {
+      return data.keys().hasOnly(['emvcoBase', 'lemonNumero', 'lemonProveedor', 'yapeNumero', 'actualizadoEn', 'dispositivo']) &&
+             optStr(data, 'emvcoBase', 400) &&
+             optStr(data, 'lemonNumero', 20) &&
+             optStr(data, 'lemonProveedor', 40) &&
+             optStr(data, 'yapeNumero', 20) &&
+             optTimeOrNum(data, 'actualizadoEn') &&
+             optStr(data, 'dispositivo', 60);
+    }
+
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if isAdmin() && isValidConfigPago(request.resource.data);
+    }
+
+    // Citas de taller (agendamiento de servicios: mantenimiento, frenos, etc.)
+    function isValidCitaCreate(data) {
+      return data.keys().hasOnly([
+               'servicio', 'precio', 'fecha', 'hora', 'cliente', 'telefono', 'estado', 'creadoEn'
+             ]) &&
+             data.keys().hasAll(['servicio', 'precio', 'fecha', 'hora', 'cliente', 'telefono', 'estado']) &&
+             validStr(data.servicio, 1, 120) &&
+             data.precio is number && data.precio >= 0 && data.precio <= 5000 &&
+             validStr(data.fecha, 1, 40) &&
+             validStr(data.hora, 1, 20) &&
+             validStr(data.cliente, 1, 80) &&
+             validStr(data.telefono, 6, 15) &&
+             data.telefono.matches('^[0-9+ -]+$') &&
+             data.estado == 'Pendiente' &&
+             optTimeOrNum(data, 'creadoEn');
+    }
+
+    function isValidCitaStatusUpdate(prev, next) {
+      return next.diff(prev).affectedKeys().hasOnly(['estado', 'dispositivo']) &&
+             next.estado in ['Pendiente', 'Confirmada', 'Atendida', 'Cancelada'] &&
+             optStr(next, 'dispositivo', 60);
+    }
+
+    match /citas/{citaId} {
+      allow read: if isAdmin();
+      allow create: if isValidCitaCreate(request.resource.data);
+      allow update: if isAdmin() && isValidCitaStatusUpdate(resource.data, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
     // Default Deny — Block all unspecified collections & subcollections
     // ===============================================================
     match /{document=**} {
